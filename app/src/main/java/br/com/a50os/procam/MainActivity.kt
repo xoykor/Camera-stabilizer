@@ -70,11 +70,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import br.com.a50os.procam.camera.AspectRatioMode
 import br.com.a50os.procam.camera.Camera2Controller
 import br.com.a50os.procam.camera.CameraUiState
 import br.com.a50os.procam.camera.FlashMode
-import br.com.a50os.procam.camera.HorizonSensor
 import br.com.a50os.procam.camera.ShootMode
+import br.com.a50os.procam.camera.StabilityLevel
+import br.com.a50os.procam.camera.StabilizationMode
 import br.com.a50os.procam.camera.WhiteBalanceMode
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -108,13 +110,23 @@ private fun ProCamApp() {
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasPermission = granted
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
+        hasPermission = perms[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasAudioPermission = perms[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
     LaunchedEffect(Unit) {
-        if (!hasPermission) launcher.launch(Manifest.permission.CAMERA)
+        if (!hasPermission || !hasAudioPermission) {
+            launcher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        }
     }
 
     if (!hasPermission) {
@@ -126,7 +138,7 @@ private fun ProCamApp() {
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Permissão de câmera necessária", color = Color.White, fontSize = 18.sp)
-                Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) {
+                Button(onClick = { launcher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) }) {
                     Text("Permitir Câmera")
                 }
             }
@@ -136,15 +148,12 @@ private fun ProCamApp() {
 
     val controller = remember { Camera2Controller(context) }
     val state by controller.state.collectAsStateWithLifecycle()
-    val horizonSensor = remember { HorizonSensor(context) { controller.updateHorizonDegrees(it) } }
     var focusTapPoint by remember { mutableStateOf<Offset?>(null) }
     var proControlTab by remember { mutableIntStateOf(0) } // 0=ISO, 1=Shutter, 2=WB, 3=Foco
 
     DisposableEffect(Unit) {
         controller.startBackground()
-        horizonSensor.start()
         onDispose {
-            horizonSensor.stop()
             controller.stopBackground()
         }
     }
@@ -168,8 +177,8 @@ private fun ProCamApp() {
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Visor Camera2 via SurfaceView (SurfaceFlinger respeita rotacao 90° sem esticar!)
-        val previewBoxModifier = state.aspectRatio.portraitBoxRatio?.let { ratio ->
+        val activeRatio = if (state.shootMode == ShootMode.VIDEO) AspectRatioMode.RATIO_16_9 else state.aspectRatio
+        val previewBoxModifier = activeRatio.portraitBoxRatio?.let { ratio ->
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
@@ -193,21 +202,19 @@ private fun ProCamApp() {
                     SurfaceView(ctx).apply {
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(h: SurfaceHolder) {
-                                controller.openCamera(h)
+                                val r = h.surfaceFrame
+                                controller.onPreviewSurfaceAvailable(h.surface, r.width().coerceAtLeast(1), r.height().coerceAtLeast(1))
                             }
-                            override fun surfaceChanged(h: SurfaceHolder, fmt: Int, w: Int, hgt: Int) = Unit
+                            override fun surfaceChanged(h: SurfaceHolder, fmt: Int, w: Int, hgt: Int) {
+                                controller.onPreviewSurfaceAvailable(h.surface, w, hgt)
+                            }
                             override fun surfaceDestroyed(h: SurfaceHolder) {
-                                controller.closeCamera()
+                                controller.onPreviewSurfaceDestroyed()
                             }
                         })
                     }
                 },
-                update = { sv ->
-                    val ps = state.previewSize
-                    if (ps.width > 0 && ps.height > 0) {
-                        sv.holder.setFixedSize(ps.width, ps.height)
-                    }
-                }
+                update = { _ -> }
             )
 
             // Sobreposicoes inteligentes alinhadas ao enquadramento real
@@ -243,16 +250,38 @@ private fun ProCamApp() {
                     Icon(icon, contentDescription = "Flash", tint = if (state.flashMode == FlashMode.OFF) Color.White else AccentAmber)
                 }
 
+                // Botao Estabilizacao (EIS OFF / EIS / ACAO / HORIZ.)
+                val stabColor = when (state.stabilizationMode) {
+                    StabilizationMode.OFF -> Color.Gray
+                    StabilizationMode.STANDARD -> AccentCyan
+                    StabilizationMode.STRONG -> AccentAmber
+                    StabilizationMode.HORIZON_LOCK -> AccentEmerald
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(stabColor.copy(alpha = 0.2f))
+                        .clickable { controller.cycleStabilizationMode() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = state.stabilizationMode.shortLabel,
+                        color = stabColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 // Botao Proporcao (4:3 / 16:9 / 1:1 / Full)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(AccentCyan.copy(alpha = 0.2f))
-                        .clickable { controller.cycleAspectRatio() }
+                        .clickable(enabled = !state.isRecording && state.shootMode != ShootMode.VIDEO) { controller.cycleAspectRatio() }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = state.aspectRatio.label,
+                        text = if (state.shootMode == ShootMode.VIDEO) "16:9" else state.aspectRatio.label,
                         color = AccentCyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -317,6 +346,28 @@ private fun ProCamApp() {
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
+                    if (state.isRecording) {
+                        val secs = state.recordingDurationMs / 1000L
+                        Text(
+                            text = String.format(Locale.US, "● REC %02d:%02d", secs / 60L, secs % 60L),
+                            color = AccentCoral,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    } else {
+                        val stabColor = when (state.stabilityLevel) {
+                            StabilityLevel.STEADY -> AccentEmerald
+                            StabilityLevel.MOVING -> AccentAmber
+                            StabilityLevel.SHAKY -> AccentCoral
+                        }
+                        val cropTxt = if (state.activeCropPercent > 0) " • -${state.activeCropPercent}%" else ""
+                        Text(
+                            text = "IMU ${state.imuRateHz}Hz • ${state.stabilityLevel.label}$cropTxt",
+                            color = stabColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     if (state.highlightClippingPercent >= 4f) {
                         Text(
                             text = String.format(Locale.US, "Alerta: %.0f%% altas luzes estouradas", state.highlightClippingPercent),
@@ -363,7 +414,7 @@ private fun ProCamApp() {
                 }
             }
 
-            // Painel de controle contextual (AUTO+ -> EV | PRO -> ISO/Shutter/WB/Foco)
+            // Painel de controle contextual (AUTO+ -> EV | PRO -> ISO/Shutter/WB/Foco | VIDEO -> EIS/RS/EV)
             if (state.shootMode == ShootMode.AUTO_SMART) {
                 val lens = state.activeLens
                 val evMin = lens?.aeCompRange?.lower ?: -6
@@ -384,6 +435,8 @@ private fun ProCamApp() {
                         colors = SliderDefaults.colors(thumbColor = AccentCyan, activeTrackColor = AccentCyan)
                     )
                 }
+            } else if (state.shootMode == ShootMode.VIDEO) {
+                VideoControlPanel(state = state, controller = controller)
             } else {
                 ProControlPanel(
                     state = state,
@@ -429,7 +482,7 @@ private fun ProCamApp() {
                 }
             }
 
-            // Seletor de Modo (AUTO+ / PRO) + Botao de Disparo
+            // Seletor de Modo (AUTO+ / PRO / VIDEO) + Botao de Disparo/Gravacao
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -439,22 +492,103 @@ private fun ProCamApp() {
                     controller.setShootMode(ShootMode.AUTO_SMART)
                 }
 
-                // Botao Obturador
+                // Botao Obturador / Gravar Video
+                val isVideo = state.shootMode == ShootMode.VIDEO
                 Box(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
                         .border(4.dp, Color.White, CircleShape)
-                        .padding(6.dp)
-                        .clip(CircleShape)
-                        .background(if (state.isCapturing) AccentAmber else Color.White)
-                        .clickable(enabled = !state.isCapturing) { controller.capturePhoto() }
+                        .padding(if (isVideo && state.isRecording) 16.dp else 6.dp)
+                        .clip(if (isVideo && state.isRecording) RoundedCornerShape(8.dp) else CircleShape)
+                        .background(
+                            when {
+                                isVideo -> AccentCoral
+                                state.isCapturing -> AccentAmber
+                                else -> Color.White
+                            }
+                        )
+                        .clickable(enabled = isVideo || !state.isCapturing) {
+                            if (isVideo) {
+                                controller.toggleVideoRecording(hasAudioPermission)
+                            } else {
+                                controller.capturePhoto()
+                            }
+                        }
                 )
 
                 ModeChip("PRO", state.shootMode == ShootMode.PRO_MANUAL) {
                     controller.setShootMode(ShootMode.PRO_MANUAL)
                 }
+                ModeChip("VÍDEO", state.shootMode == ShootMode.VIDEO) {
+                    controller.setShootMode(ShootMode.VIDEO)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun VideoControlPanel(state: CameraUiState, controller: Camera2Controller) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StabilizationMode.entries.forEach { mode ->
+                val sel = state.stabilizationMode == mode
+                val color = when (mode) {
+                    StabilizationMode.OFF -> Color.Gray
+                    StabilizationMode.STANDARD -> AccentCyan
+                    StabilizationMode.STRONG -> AccentAmber
+                    StabilizationMode.HORIZON_LOCK -> AccentEmerald
+                }
+                Text(
+                    text = mode.shortLabel,
+                    color = if (sel) color else Color.LightGray,
+                    fontSize = 11.sp,
+                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (sel) color.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                        .clickable { controller.setStabilizationMode(mode) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
+            Text(
+                text = if (state.rollingShutterCompensation) "RS ON" else "RS OFF",
+                color = if (state.rollingShutterCompensation) AccentCyan else Color.Gray,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (state.rollingShutterCompensation) AccentCyan.copy(alpha = 0.2f)
+                        else Color.White.copy(alpha = 0.08f)
+                    )
+                    .clickable { controller.toggleRollingShutter() }
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+        }
+        val lens = state.activeLens
+        val evMin = lens?.aeCompRange?.lower ?: -6
+        val evMax = lens?.aeCompRange?.upper ?: 6
+        val evVal = state.evStep * (lens?.aeCompStep ?: 0.33f)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = String.format(Locale.US, "EV %+.1f", evVal),
+                color = AccentCyan,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Slider(
+                value = state.evStep.toFloat(),
+                onValueChange = { controller.setEvStep(it.roundToInt()) },
+                valueRange = evMin.toFloat()..evMax.toFloat(),
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(thumbColor = AccentCyan, activeTrackColor = AccentCyan)
+            )
         }
     }
 }

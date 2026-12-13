@@ -5,7 +5,28 @@ import android.util.Size
 
 enum class ShootMode(val label: String) {
     AUTO_SMART("AUTO+"),
-    PRO_MANUAL("PRO")
+    PRO_MANUAL("PRO"),
+    VIDEO("VÍDEO")
+}
+
+enum class StabilizationMode(
+    val label: String,
+    val shortLabel: String,
+    val cropScale: Float,
+    val fcMinHz: Float,
+    val beta: Float,
+    val lockHorizon: Boolean
+) {
+    OFF("Desligada", "EIS OFF", 1.0f, 100f, 0f, false),
+    STANDARD("EIS Padrão", "EIS", 0.86f, 0.55f, 0.30f, false),
+    STRONG("EIS Ação", "AÇÃO", 0.78f, 0.22f, 0.14f, false),
+    HORIZON_LOCK("Trava Horizonte", "HORIZ.", 0.76f, 0.32f, 0.20f, true)
+}
+
+enum class StabilityLevel(val label: String) {
+    STEADY("Estável"),
+    MOVING("Movimento"),
+    SHAKY("Instável")
 }
 
 enum class AspectRatioMode(val label: String, val targetSensorRatio: Float, val portraitBoxRatio: Float?) {
@@ -45,7 +66,11 @@ data class CameraLensInfo(
     val minFocusDistance: Float,
     val maxZoomRatio: Float,
     val maxJpegSize: Size,
-    val maxRawSize: Size?
+    val maxRawSize: Size?,
+    val sensorPhysicalWidthMm: Float = 5.184f,
+    val sensorPhysicalHeightMm: Float = 3.888f,
+    val sensorOrientationDeg: Int = 90,
+    val videoSize: Size = Size(1920, 1080)
 )
 
 data class CameraUiState(
@@ -75,6 +100,15 @@ data class CameraUiState(
     val histogramBins: FloatArray = FloatArray(32),
     val highlightClippingPercent: Float = 0f,
     val horizonDegrees: Float = 0f,
+    val stabilizationMode: StabilizationMode = StabilizationMode.STANDARD,
+    val rollingShutterCompensation: Boolean = true,
+    val photoZeroShakeEnabled: Boolean = true,
+    val isRecording: Boolean = false,
+    val recordingDurationMs: Long = 0L,
+    val stabilityLevel: StabilityLevel = StabilityLevel.STEADY,
+    val imuRateHz: Int = 0,
+    val angularSpeedDegS: Float = 0f,
+    val activeCropPercent: Int = 14,
     val isCapturing: Boolean = false,
     val statusMessage: String? = null
 ) {
