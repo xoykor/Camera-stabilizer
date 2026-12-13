@@ -594,8 +594,16 @@ class ImuStabilizerEngine(
         imuHandler = handler
 
         val gyro = gyroUncal ?: gyroCal
-        gyro?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, handler) }
-        accel?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, handler) }
+        gyro?.let { registerSensorSafe(it, handler) }
+        accel?.let { registerSensorSafe(it, handler) }
+    }
+
+    private fun registerSensorSafe(sensor: Sensor, handler: Handler) {
+        try {
+            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, handler)
+        } catch (_: SecurityException) {
+            sensorManager.registerListener(this, sensor, 5_000, handler)
+        }
     }
 
     fun stop() {
