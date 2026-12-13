@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.A50ProCam" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#FF000000</item>
+        <item name="android:navigationBarColor">#FF000000</item>
+    </style>
+</resources>
