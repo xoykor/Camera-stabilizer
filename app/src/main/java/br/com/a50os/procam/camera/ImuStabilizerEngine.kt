@@ -325,13 +325,22 @@ class StabilizerCore {
         bufferHeight: Int,
         outputAspectPortrait: Float, // width / height em retrato (ex: 1080/1920 = 0.5625)
         mode: StabilizationMode,
-        rollingShutterEnabled: Boolean
+        rollingShutterEnabled: Boolean,
+        stMatrixHasRotation: Boolean = true
     ) {
         val zSign = if (isFront) 1f else -1f
         val safeZoom = zoomRatio.coerceAtLeast(1f)
+        val sensorAspect = (sensorWidthMm / sensorHeightMm.coerceAtLeast(0.1f)).coerceAtLeast(0.1f)
+        val bufAspect = if (bufferWidth > 0 && bufferHeight > 0) {
+            bufferWidth.toFloat() / bufferHeight.toFloat()
+        } else {
+            sensorAspect
+        }
+        val effSensorW = if (bufAspect >= sensorAspect) sensorWidthMm else sensorHeightMm * bufAspect
+        val effSensorH = if (bufAspect >= sensorAspect) sensorWidthMm / bufAspect else sensorHeightMm
         // Sensor físico tem width > height (landscape). Em retrato, eixo X = height, eixo Y = width.
-        val tanHalfFovX = ((sensorHeightMm * 0.5f) / focalLengthMm.coerceAtLeast(0.5f)) / safeZoom
-        val tanHalfFovY = ((sensorWidthMm * 0.5f) / focalLengthMm.coerceAtLeast(0.5f)) / safeZoom
+        val tanHalfFovX = ((effSensorH * 0.5f) / focalLengthMm.coerceAtLeast(0.5f)) / safeZoom
+        val tanHalfFovY = ((effSensorW * 0.5f) / focalLengthMm.coerceAtLeast(0.5f)) / safeZoom
 
         // Ajusta escala caso o aspect ratio de saída difira do buffer retrato
         val bufPortraitAspect = if (bufferWidth > 0 && bufferHeight > 0) {
@@ -426,10 +435,13 @@ class StabilizerCore {
                     vIn = ((dActual[1] / denom) / tanHalfFovY).coerceIn(-0.998f, 0.998f)
                 }
 
-                // Converte (uIn, vIn) em retrato para UV do buffer do sensor (antes da stMatrix)
+                // Converte (uIn, vIn) em retrato para UV antes da stMatrix
                 val s: Float
                 val t: Float
-                if (isFront) {
+                if (stMatrixHasRotation) {
+                    s = 0.5f + 0.5f * uIn
+                    t = 0.5f + 0.5f * vIn
+                } else if (isFront) {
                     s = 0.5f + 0.5f * vIn
                     t = if (mirrorFront) 0.5f + 0.5f * uIn else 0.5f - 0.5f * uIn
                 } else {

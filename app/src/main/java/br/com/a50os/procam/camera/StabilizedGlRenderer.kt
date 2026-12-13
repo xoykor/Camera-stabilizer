@@ -50,6 +50,7 @@ class StabilizedGlRenderer(
         private set
 
     private val stMatrix = FloatArray(16)
+    private var loggedStMatrix = false
     private val meshVertices = FloatArray(StabilizerCore.VERTEX_COUNT * 4)
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(meshVertices.size * 4)
@@ -229,6 +230,11 @@ class StabilizedGlRenderer(
 
         val frameTs = tex.timestamp
         tex.getTransformMatrix(stMatrix)
+        val stHasRot = kotlin.math.abs(stMatrix[0]) < 0.5f && kotlin.math.abs(stMatrix[1]) > 0.5f
+        if (!loggedStMatrix) {
+            loggedStMatrix = true
+            android.util.Log.i("A50ProCam", "stMatrix=${stMatrix.joinToString()} hasRot=$stHasRot")
+        }
 
         val outAspect = if (encoderEglSurface !== EGL14.EGL_NO_SURFACE) {
             encoderWidth.toFloat() / encoderHeight.toFloat()
@@ -250,7 +256,8 @@ class StabilizedGlRenderer(
             bufferHeight = bufferHeight,
             outputAspectPortrait = outAspect,
             mode = stabilizationMode,
-            rollingShutterEnabled = rollingShutterEnabled
+            rollingShutterEnabled = rollingShutterEnabled,
+            stMatrixHasRotation = stHasRot
         )
 
         vertexBuffer.clear()
