@@ -49,7 +49,12 @@ class VideoRecorder(
 
     private val videoBufferInfo = MediaCodec.BufferInfo()
     private val audioBufferInfo = MediaCodec.BufferInfo()
+    var startBootNs: Long = 0L
+        private set
     private var startElapsedUs = 0L
+    private var firstVideoPtsUs = -1L
+    private var lastVideoPtsUs = -1L
+    private var lastAudioPtsUs = -1L
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
@@ -87,7 +92,11 @@ class VideoRecorder(
                 setupAudio()
             }
 
-            startElapsedUs = SystemClock.elapsedRealtimeNanos() / 1000L
+            startBootNs = SystemClock.elapsedRealtimeNanos()
+            startElapsedUs = startBootNs / 1000L
+            firstVideoPtsUs = -1L
+            lastVideoPtsUs = -1L
+            lastAudioPtsUs = -1L
             isRecording = true
 
             if (audioEnabled) {
@@ -167,9 +176,18 @@ class VideoRecorder(
                     if (buf != null && (videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && videoBufferInfo.size > 0) {
                         synchronized(muxerLock) {
                             if (muxerStarted && videoTrackIndex >= 0) {
-                                buf.position(videoBufferInfo.offset)
-                                buf.limit(videoBufferInfo.offset + videoBufferInfo.size)
-                                muxer?.writeSampleData(videoTrackIndex, buf, videoBufferInfo)
+                                if (firstVideoPtsUs < 0L) {
+                                    firstVideoPtsUs = videoBufferInfo.presentationTimeUs
+                                }
+                                if (firstVideoPtsUs > 1_000_000L) {
+                                    videoBufferInfo.presentationTimeUs = (videoBufferInfo.presentationTimeUs - firstVideoPtsUs).coerceAtLeast(0L)
+                                }
+                                if (videoBufferInfo.presentationTimeUs > lastVideoPtsUs) {
+                                    lastVideoPtsUs = videoBufferInfo.presentationTimeUs
+                                    buf.position(videoBufferInfo.offset)
+                                    buf.limit(videoBufferInfo.offset + videoBufferInfo.size)
+                                    muxer?.writeSampleData(videoTrackIndex, buf, videoBufferInfo)
+                                }
                             }
                         }
                     }
@@ -235,7 +253,8 @@ class VideoRecorder(
                     val buf = codec.getOutputBuffer(idx)
                     if (buf != null && (audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && audioBufferInfo.size > 0) {
                         synchronized(muxerLock) {
-                            if (muxerStarted && audioTrackIndex >= 0) {
+                            if (muxerStarted && audioTrackIndex >= 0 && audioBufferInfo.presentationTimeUs > lastAudioPtsUs) {
+                                lastAudioPtsUs = audioBufferInfo.presentationTimeUs
                                 buf.position(audioBufferInfo.offset)
                                 buf.limit(audioBufferInfo.offset + audioBufferInfo.size)
                                 muxer?.writeSampleData(audioTrackIndex, buf, audioBufferInfo)

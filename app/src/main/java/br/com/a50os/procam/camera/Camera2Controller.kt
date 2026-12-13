@@ -1224,7 +1224,7 @@ class Camera2Controller(private val context: Context) {
         videoRecorder = rec
         recordingStartMs = System.currentTimeMillis()
         _state.update { it.copy(isRecording = true, recordingDurationMs = 0L) }
-        glRenderer.setEncoderSurface(encSurface, rec.width, rec.height) {
+        glRenderer.setEncoderSurface(encSurface, rec.width, rec.height, rec.startBootNs) {
             rec.drainVideoEncoder(false)
         }
         bgHandler?.post(durationTicker)

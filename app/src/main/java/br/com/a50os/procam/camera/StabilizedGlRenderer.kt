@@ -31,6 +31,9 @@ class StabilizedGlRenderer(
     private var dummySurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var currentPreviewSurfaceObj: Surface? = null
+    private var encoderBaseBootNs: Long = 0L
+    private var lastEncodedPtsNs: Long = -1L
 
     private var previewWidth = 1080
     private var previewHeight = 1440
@@ -163,15 +166,23 @@ class StabilizedGlRenderer(
 
     fun setPreviewSurface(surface: Surface, width: Int, height: Int) {
         glHandler?.post {
-            destroySurface(previewEglSurface)
-            previewEglSurface = EGL14.EGL_NO_SURFACE
             previewWidth = width.coerceAtLeast(1)
             previewHeight = height.coerceAtLeast(1)
+            if (surface === currentPreviewSurfaceObj && previewEglSurface !== EGL14.EGL_NO_SURFACE) {
+                return@post
+            }
+            makeDummyCurrent()
+            destroySurface(previewEglSurface)
+            previewEglSurface = EGL14.EGL_NO_SURFACE
+            currentPreviewSurfaceObj = null
             val cfg = eglConfig ?: return@post
             if (surface.isValid) {
                 previewEglSurface = EGL14.eglCreateWindowSurface(
                     eglDisplay, cfg, surface, intArrayOf(EGL14.EGL_NONE), 0
                 )
+                if (previewEglSurface !== EGL14.EGL_NO_SURFACE) {
+                    currentPreviewSurfaceObj = surface
+                }
             }
         }
     }
@@ -183,19 +194,29 @@ class StabilizedGlRenderer(
             makeDummyCurrent()
             destroySurface(previewEglSurface)
             previewEglSurface = EGL14.EGL_NO_SURFACE
+            currentPreviewSurfaceObj = null
             latch.countDown()
         }
         latch.await(500, TimeUnit.MILLISECONDS)
     }
 
-    fun setEncoderSurface(surface: Surface, width: Int, height: Int, onFrameEncoded: () -> Unit) {
+    fun setEncoderSurface(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        baseBootNs: Long,
+        onFrameEncoded: () -> Unit
+    ) {
         val handler = glHandler ?: return
         val latch = CountDownLatch(1)
         handler.post {
+            makeDummyCurrent()
             destroySurface(encoderEglSurface)
             encoderEglSurface = EGL14.EGL_NO_SURFACE
             encoderWidth = width.coerceAtLeast(1)
             encoderHeight = height.coerceAtLeast(1)
+            encoderBaseBootNs = baseBootNs
+            lastEncodedPtsNs = -1L
             onFrameEncodedCallback = onFrameEncoded
             val cfg = eglConfig
             if (cfg != null && surface.isValid) {
@@ -215,6 +236,8 @@ class StabilizedGlRenderer(
             makeDummyCurrent()
             destroySurface(encoderEglSurface)
             encoderEglSurface = EGL14.EGL_NO_SURFACE
+            encoderBaseBootNs = 0L
+            lastEncodedPtsNs = -1L
             onFrameEncodedCallback = null
             latch.countDown()
         }
@@ -274,7 +297,13 @@ class StabilizedGlRenderer(
         if (encoderEglSurface !== EGL14.EGL_NO_SURFACE) {
             if (EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
                 drawMesh(encoderWidth, encoderHeight)
-                EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, frameTs)
+                if (encoderBaseBootNs <= 0L) encoderBaseBootNs = frameTs
+                var relNs = (frameTs - encoderBaseBootNs).coerceAtLeast(0L)
+                if (lastEncodedPtsNs >= 0L && relNs <= lastEncodedPtsNs) {
+                    relNs = lastEncodedPtsNs + 1_000_000L
+                }
+                lastEncodedPtsNs = relNs
+                EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, relNs)
                 EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface)
                 onFrameEncodedCallback?.invoke()
             }
